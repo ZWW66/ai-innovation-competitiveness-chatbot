@@ -8,6 +8,8 @@ A domain-specific chatbot for questions about AI innovation, industrial competit
 - **LangChain RAG** retrieves relevant news passages.
 - **Sentence Transformers** (`all-MiniLM-L6-v2`) creates local embeddings.
 - **Chroma** stores the persistent vector index.
+- **Hybrid retrieval** (`rag/hybrid.py`): for each query, the top 20 vector candidates (Chroma) and the top 20 BM25 Okapi candidates (`rag/bm25.py`, hand-written, `k1=1.5`, `b=0.75`, built over every chunk in Chroma) are merged with Reciprocal Rank Fusion (`k=60`). The merged list is reranked by the cross-encoder `cross-encoder/ms-marco-MiniLM-L-6-v2`, and the top 5 are returned. If the cross-encoder fails to load or predict, the RRF order is used. `get_retriever(hybrid=False)` keeps the original vector-only top-5 retriever.
+- **Citation validation** (`crew/citations.py`): every chunk link retrieved during a query is recorded in `crew/tools.py`. After the crew finishes, `kickoff_query` checks each markdown link `[text](url)` in the answer against those links, after normalization (lowercase domain, no trailing slash). Links that were not retrieved lose their URL but keep their text, and a note is added. Answers with no links also get a note.
 - **GPT-5.6 Luna** generates cost-conscious answers.
 - **Streamlit** provides the chat interface.
 

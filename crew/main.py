@@ -10,19 +10,24 @@ if __package__ in (None, ""):
 
 from crewai import Crew
 
+from crew.citations import validate_citations
 from crew.tasks import task_answer, task_gather
+from crew.tools import get_retrieved_links, reset_retrieved_links
 
 
-def kickoff_query(query: str, domain_directive: str):
+def kickoff_query(query: str, domain_directive: str) -> str:
+    reset_retrieved_links()
     crew = Crew(
         agents=[task_gather.agent, task_answer.agent],
         tasks=[task_gather, task_answer],
         verbose=True,
     )
-    return crew.kickoff(inputs={
+    result = crew.kickoff(inputs={
         "query": query,
         "domain_directive": domain_directive,
     })
+    report = validate_citations(str(result), get_retrieved_links())
+    return report.text
 
 if __name__ == "__main__":
     from crew.tasks import DOMAIN_DIRECTIVES
