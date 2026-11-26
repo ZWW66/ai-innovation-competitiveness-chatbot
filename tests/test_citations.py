@@ -54,13 +54,39 @@ class RetrievedLinkTrackingTests(unittest.TestCase):
         original = tools._retriever
         tools._retriever = FakeRetriever()
         try:
-            tools.reset_retrieved_links()
+            tools.reset_retrieval_state()
             tools._retrieve_docs("q")
             self.assertEqual(tools.get_retrieved_links(), {"https://a.com/1"})
-            tools.reset_retrieved_links()
+            tools.reset_retrieval_state()
             self.assertEqual(tools.get_retrieved_links(), set())
         finally:
             tools._retriever = original
+
+    def test_same_query_is_retrieved_once_until_reset(self):
+        from crew import tools
+
+        class CountingRetriever:
+            calls = 0
+
+            def invoke(self, query):
+                CountingRetriever.calls += 1
+                return [Document(page_content="a", metadata={"link": "https://a.com/1"})]
+
+        original = tools._retriever
+        tools._retriever = CountingRetriever()
+        try:
+            tools.reset_retrieval_state()
+            tools._retrieve_docs("chip export controls")
+            tools._retrieve_docs("  chip   export controls ")  # whitespace differs only
+            self.assertEqual(CountingRetriever.calls, 1)
+            tools._retrieve_docs("another question")
+            self.assertEqual(CountingRetriever.calls, 2)
+            tools.reset_retrieval_state()
+            tools._retrieve_docs("chip export controls")
+            self.assertEqual(CountingRetriever.calls, 3)
+        finally:
+            tools._retriever = original
+            tools.reset_retrieval_state()
 
 
 if __name__ == "__main__":

@@ -33,12 +33,21 @@ def reciprocal_rank_fusion(ranked_lists: list[list[Document]], k: int = 60) -> l
 
 
 class HybridRetriever:
-    def __init__(self, vectordb, reranker=None, k: int = 5, candidate_k: int = 20, rrf_k: int = 60):
+    def __init__(
+        self,
+        vectordb,
+        reranker=None,
+        k: int = 5,
+        candidate_k: int = 20,
+        rrf_k: int = 60,
+        dedupe_articles: bool = True,
+    ):
         self.vectordb = vectordb
         self.reranker = reranker  # anything with .predict(list[(query, text)]) -> scores, or None
         self.k = k
         self.candidate_k = candidate_k
         self.rrf_k = rrf_k
+        self.dedupe_articles = dedupe_articles
 
         # BM25 needs the whole corpus up front: reuse every chunk already stored in Chroma.
         stored = vectordb.get(include=["documents", "metadatas"])
@@ -59,7 +68,22 @@ class HybridRetriever:
                 pairs = [(query, doc.page_content) for doc in candidates]
                 scores = self.reranker.predict(pairs)
                 order = sorted(range(len(candidates)), key=lambda i: float(scores[i]), reverse=True)
-                return [candidates[i] for i in order[: self.k]]
+                candidates = [candidates[i] for i in order]
             except Exception:  # noqa: BLE001 - a broken reranker must not break answering
                 logger.exception("Cross-encoder rerank failed; falling back to RRF order")
-        return candidates[: self.k]
+        return self._select_top_k(candidates)
+
+    def _select_top_k(self, ranked: list[Document]) -> list[Document]:
+        """Take the top k, keeping only the best chunk of each article when dedupe is on.
+
+        Several chunks of one article would otherwise fill the top k and push out other
+        sources. If there are fewer than k distinct articles, the skipped chunks fill the rest.
+        """
+        if not self.dedupe_articles:
+            return ranked[: self.k]
+        picked, skipped, seen = [], [], set()
+        for doc in ranked:
+            article = doc.metadata.get("link") or doc.page_content  # no link: treat chunk as its own article
+            (skipped if article in seen else picked).append(doc)
+            seen.add(article)
+        return (picked + skipped)[: self.k]

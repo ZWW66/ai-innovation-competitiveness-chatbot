@@ -39,7 +39,8 @@ class BM25:
         # Length factor: > 1 for longer-than-average docs, which shrinks their tf contribution.
         length_norm = 1 - self.b + self.b * self.doc_lens[index] / (self.avgdl or 1.0)
         total = 0.0
-        for term in tokenize(query):
+        # set(): a term repeated in the query counts once (classic BM25 with k3 = 0).
+        for term in set(tokenize(query)):
             freq = tf.get(term, 0)
             if freq == 0:
                 continue  # terms absent from the doc (or the whole corpus) add nothing

@@ -12,11 +12,11 @@ from crewai import Crew
 
 from crew.citations import validate_citations
 from crew.tasks import task_answer, task_gather
-from crew.tools import get_retrieved_links, reset_retrieved_links
+from crew.tools import get_retrieved_links, reset_retrieval_state
 
 
 def kickoff_query(query: str, domain_directive: str) -> str:
-    reset_retrieved_links()
+    reset_retrieval_state()
     crew = Crew(
         agents=[task_gather.agent, task_answer.agent],
         tasks=[task_gather, task_answer],

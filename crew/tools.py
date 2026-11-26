@@ -21,21 +21,28 @@ STOP_WORDS = {
 
 _retriever = get_retriever(k=5)
 _retriever_lock = threading.Lock()
-# Links of every chunk retrieved since the last reset; used to validate answer citations.
+# Per-question state, cleared by reset_retrieval_state() at the start of each kickoff:
+# links of every chunk retrieved (to validate answer citations) and results per query
+# (retrieve_context and retrieve_citations get the same query, so it is retrieved once).
 _retrieved_links: set[str] = set()
+_query_cache: dict[str, list[Document]] = {}
 
 
 def _retrieve_docs(query: str) -> list[Document]:
     """Return top-k documents while serializing the shared native retriever."""
+    key = " ".join(query.split())  # ignore whitespace differences between tool calls
     with _retriever_lock:
-        docs = _retriever.invoke(query)
+        if key not in _query_cache:
+            _query_cache[key] = _retriever.invoke(query)
+        docs = _query_cache[key]
         _retrieved_links.update(doc.metadata.get("link", "") for doc in docs if doc.metadata.get("link"))
-        return docs
+        return list(docs)
 
 
-def reset_retrieved_links() -> None:
+def reset_retrieval_state() -> None:
     with _retriever_lock:
         _retrieved_links.clear()
+        _query_cache.clear()
 
 
 def get_retrieved_links() -> set[str]:

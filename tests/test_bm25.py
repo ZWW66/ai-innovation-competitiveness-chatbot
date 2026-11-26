@@ -25,6 +25,9 @@ class BM25Tests(unittest.TestCase):
         # doc 1: tf=2, length_norm = 0.25 + 0.75 * 3/2 = 1.375
         self.assertAlmostEqual(self.bm25.score("apple", 1), idf * 2 * 2.5 / (2 + 1.5 * 1.375))
 
+    def test_repeated_query_term_counts_once(self):
+        self.assertAlmostEqual(self.bm25.score("apple apple", 0), self.bm25.score("apple", 0))
+
     def test_unknown_terms_score_zero_and_are_excluded_from_top_n(self):
         self.assertEqual(self.bm25.score("quantum", 0), 0.0)
         self.assertEqual(self.bm25.top_n("quantum", 5), [])

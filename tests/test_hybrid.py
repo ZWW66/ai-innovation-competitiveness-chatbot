@@ -79,6 +79,13 @@ class HybridRetrieverTests(unittest.TestCase):
         self.assertEqual(result[0].metadata["link"], "https://n.com/tsmc")
         self.assertEqual(len(result), 2)
 
+    def test_dedupe_keeps_best_chunk_per_article_and_backfills(self):
+        retriever = HybridRetriever(FakeVectorDB([0]), reranker=None, k=3)
+        ranked = [doc("a1", "u/a"), doc("a2", "u/a"), doc("b1", "u/b"), doc("a3", "u/a")]
+        self.assertEqual([d.page_content for d in retriever._select_top_k(ranked)], ["a1", "b1", "a2"])
+        retriever.dedupe_articles = False
+        self.assertEqual([d.page_content for d in retriever._select_top_k(ranked)], ["a1", "a2", "b1"])
+
     def test_broken_reranker_falls_back_to_rrf_order(self):
         vectordb = FakeVectorDB([1, 0])
         with self.assertLogs("rag.hybrid", level="ERROR"):

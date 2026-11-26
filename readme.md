@@ -8,8 +8,33 @@ A domain-specific chatbot for questions about AI innovation, industrial competit
 - **LangChain RAG** retrieves relevant news passages.
 - **Sentence Transformers** (`all-MiniLM-L6-v2`) creates local embeddings.
 - **Chroma** stores the persistent vector index.
-- **Hybrid retrieval** (`rag/hybrid.py`): for each query, the top 20 vector candidates (Chroma) and the top 20 BM25 Okapi candidates (`rag/bm25.py`, hand-written, `k1=1.5`, `b=0.75`, built over every chunk in Chroma) are merged with Reciprocal Rank Fusion (`k=60`). The merged list is reranked by the cross-encoder `cross-encoder/ms-marco-MiniLM-L-6-v2`, and the top 5 are returned. If the cross-encoder fails to load or predict, the RRF order is used. `get_retriever(hybrid=False)` keeps the original vector-only top-5 retriever.
+- **Hybrid retrieval** (`rag/hybrid.py`): for each query, the top 20 vector candidates (Chroma) and the top 20 BM25 Okapi candidates (`rag/bm25.py`, hand-written, `k1=1.5`, `b=0.75`, built over every chunk in Chroma) are merged with Reciprocal Rank Fusion (`k=60`). The merged list is reranked by the cross-encoder `cross-encoder/ms-marco-MiniLM-L-6-v2`, and the top 5 are returned, with at most one chunk per article unless there are fewer than 5 distinct articles. If the cross-encoder fails to load or predict, the RRF order is used. `get_retriever(hybrid=False)` keeps the original vector-only top-5 retriever.
 - **Citation validation** (`crew/citations.py`): every chunk link retrieved during a query is recorded in `crew/tools.py`. After the crew finishes, `kickoff_query` checks each markdown link `[text](url)` in the answer against those links, after normalization (lowercase domain, no trailing slash). Links that were not retrieved lose their URL but keep their text, and a note is added. Answers with no links also get a note.
+- **One retrieval per question**: `retrieve_context` and `retrieve_citations` share a per-question cache in `crew/tools.py`, so the same query runs hybrid retrieval and reranking once. The cache is cleared at the start of each `kickoff_query`.
+
+## Retrieval Evaluation
+
+`data/eval/retrieval_eval.jsonl` holds 15 questions, each with the article links judged relevant (30 labels in total). Relevance is judged per article, because one article is split into several chunks. The labels were built by pooling: each system's top-10 results were merged, then judged by reading the title and opening text, plus a keyword search of the CSV for relevant articles that no system returned. Recall is therefore relative to this pool. With 15 questions the set is small, so treat the numbers as indicative.
+
+```bash
+python -m rag.evaluate                    # Hit@5, Recall@5, MRR@5, seconds per query
+python -m rag.evaluate --pool pool.md     # dump pooled candidates to label new questions
+```
+
+Result on the included set (k=5, CPU):
+
+| system | Hit@5 | Recall@5 | MRR@5 | sec/query |
+|---|---|---|---|---|
+| `vector`: vector only (original) | 0.867 | 0.761 | 0.756 | 0.012 |
+| `hybrid_rrf`: hybrid, RRF order, article dedupe | 1.000 | 0.794 | 0.839 | 0.024 |
+| `rerank_nodedup`: hybrid + rerank, no dedupe | 1.000 | 0.739 | 0.933 | 1.393 |
+| `hybrid_rerank`: hybrid + rerank + dedupe (default) | 1.000 | 0.756 | 0.933 | 1.390 |
+
+The hybrid retriever keeps only the best chunk of each article in the final top 5 (`dedupe_articles=True`) and fills any remaining slots with the skipped chunks. On this set:
+
+- Hybrid retrieval finds at least one relevant article for every question, and reranking ranks a relevant article first more often (MRR 0.756 → 0.933).
+- Article dedupe raises reranked recall from 0.739 to 0.756. The reranked pipeline is still slightly below vector-only on recall. In the per-question results, the cross-encoder prefers some on-topic articles that are not labeled relevant (for example, radiology articles for the clinical-consultation question).
+- Reranking costs about 1.4 s per query on CPU.
 - **GPT-5.6 Luna** generates cost-conscious answers.
 - **Streamlit** provides the chat interface.
 
