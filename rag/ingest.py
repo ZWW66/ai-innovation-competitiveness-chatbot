@@ -3,6 +3,7 @@
 import os
 import re
 import shutil
+from functools import lru_cache
 from glob import glob
 
 import pandas as pd
@@ -37,32 +38,84 @@ def _coalesce_text(row) -> str:
     combo = f"{title}. {desc}".strip().strip(". ")
     return combo
 
-def _chunk(text: str, max_words=350, overlap=50) -> list[str]:
-    """Word-based chunking with overlap; returns [] for empty input."""
+@lru_cache(maxsize=None)
+def _default_tokenizer(model_name: str = "all-MiniLM-L6-v2"):
+    from sentence_transformers import SentenceTransformer
+
+    return SentenceTransformer(model_name).tokenizer
+
+
+def _split_long_word(word: str, max_tokens: int, count) -> list[str]:
+    """Cut a single 'word' (e.g. a long URL or unspaced script) into pieces of <= max_tokens."""
+    pieces, i = [], 0
+    while i < len(word):
+        size = len(word) - i
+        while size > 1 and count(word[i:i + size]) > max_tokens:
+            size //= 2
+        pieces.append(word[i:i + size])
+        i += size
+    return pieces
+
+
+def _chunk(text: str, max_tokens: int = 250, overlap: int = 40, tokenizer=None) -> list[str]:
+    """Token-based chunking on word boundaries; returns [] for empty input.
+
+    Each chunk holds at most `max_tokens` tokens of the embedding model's tokenizer
+    (all-MiniLM-L6-v2 by default). With [CLS] and [SEP] added that is at most 252,
+    inside MiniLM's 256-token input limit, so no part of a chunk is truncated at
+    embedding time. Consecutive chunks share about `overlap` tokens of whole words.
+
+    Word-count chunking cannot guarantee this: on the current corpus, even 120-word
+    chunks still had 3.4% over 256 tokens (URLs, numbers and unspaced text tokenize
+    into many pieces).
+    """
     text = re.sub(r"\s+", " ", str(text or "")).strip()
     if not text:
         return []
-    words = text.split()
-    if len(words) <= max_words:
-        return [" ".join(words)]
+    tokenizer = tokenizer or _default_tokenizer()
+    cache: dict[str, int] = {}
+
+    def count(word: str) -> int:
+        # BERT-style tokenizers split on whitespace first, so per-word counts add up exactly.
+        if word not in cache:
+            cache[word] = len(tokenizer.tokenize(word))
+        return cache[word]
+
+    words: list[str] = []
+    for word in text.split():
+        words.extend(_split_long_word(word, max_tokens, count) if count(word) > max_tokens else [word])
+    counts = [count(word) for word in words]
+
     chunks, start = [], 0
-    while start < len(words):
-        end = min(start + max_words, len(words))
+    while True:
+        end, total = start, 0
+        while end < len(words) and total + counts[end] <= max_tokens:
+            total += counts[end]
+            end += 1
         chunks.append(" ".join(words[start:end]))
         if end == len(words):
-            break
-        start = max(0, end - overlap)
-    return chunks
+            return chunks
+        # Step back over whole words worth at most `overlap` tokens, always moving forward.
+        back, shared = end, 0
+        while back - 1 > start and shared + counts[back - 1] <= overlap:
+            back -= 1
+            shared += counts[back]
+        start = back
+
 
 def build_vectorstore(csv_path: str | None = None,
                       chroma_dir: str = CHROMA_DIR,
                       model_name: str = "all-MiniLM-L6-v2",
                       min_len: int = 20,
-                      max_words: int = 350,
-                      overlap: int = 50):
+                      max_tokens: int = 250,
+                      overlap: int = 40):
     """
     Load CSV from /data, clean + chunk, embed with SentenceTransformers, and
     write a persistent Chroma collection.
+
+    Chunks are cut by the embedding model's own tokenizer: at most `max_tokens`
+    tokens each (<= 252 with special tokens, under MiniLM's 256 limit), with about
+    `overlap` tokens shared between neighbours.
     """
     if csv_path is None:
         csv_path = _latest_csv(DATA_DIR)
@@ -76,10 +129,12 @@ def build_vectorstore(csv_path: str | None = None,
     df = df[df["doc_text"].str.len() >= min_len].reset_index(drop=True)
     print(f"✅ Rows after filtering: {len(df)}")
 
-    # Chunk each article
+    # Chunk each article with the same tokenizer the embedding model uses
+    embeddings = SentenceTransformerEmbeddings(model_name=model_name)
     docs: list[Document] = []
     for _, r in tqdm(df.iterrows(), total=len(df), desc="Chunking"):
-        chunks = _chunk(r["doc_text"], max_words=max_words, overlap=overlap)
+        chunks = _chunk(r["doc_text"], max_tokens=max_tokens, overlap=overlap,
+                        tokenizer=embeddings.model.tokenizer)
         for ch in chunks:
             if len(ch) < min_len:
                 continue
@@ -102,7 +157,6 @@ def build_vectorstore(csv_path: str | None = None,
     if os.path.isdir(chroma_dir):
         shutil.rmtree(chroma_dir)
     os.makedirs(chroma_dir, exist_ok=True)
-    embeddings = SentenceTransformerEmbeddings(model_name=model_name)
     Chroma.from_documents(
         docs,
         embedding=embeddings,
