@@ -79,6 +79,26 @@ class HybridRetrieverTests(unittest.TestCase):
         self.assertEqual(result[0].metadata["link"], "https://n.com/tsmc")
         self.assertEqual(len(result), 2)
 
+    def test_titles_are_matched_by_bm25_and_reranker_but_not_returned(self):
+        class TitledDB(FakeVectorDB):
+            def get(self, include):
+                return {"documents": ["the deal closed on friday"],
+                        "metadatas": [{"link": "u/w", "title": "Wonderful raises Series A"}]}
+
+        class RecordingReranker:
+            seen = []
+
+            def predict(self, pairs):
+                RecordingReranker.seen = [text for _, text in pairs]
+                return [1.0] * len(pairs)
+
+        retriever = HybridRetriever(TitledDB([]), reranker=RecordingReranker(), k=5)
+        result = retriever.invoke("wonderful series")  # words only in the title
+        self.assertEqual([d.page_content for d in result], ["the deal closed on friday"])
+        self.assertEqual(RecordingReranker.seen, ["Wonderful raises Series A. the deal closed on friday"])
+        no_titles = HybridRetriever(TitledDB([]), reranker=None, k=5, use_titles=False)
+        self.assertEqual(no_titles.invoke("wonderful series"), [])
+
     def test_dedupe_keeps_best_chunk_per_article_and_backfills(self):
         retriever = HybridRetriever(FakeVectorDB([0]), reranker=None, k=3)
         ranked = [doc("a1", "u/a"), doc("a2", "u/a"), doc("b1", "u/b"), doc("a3", "u/a")]

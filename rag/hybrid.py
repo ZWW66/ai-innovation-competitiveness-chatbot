@@ -41,6 +41,7 @@ class HybridRetriever:
         candidate_k: int = 20,
         rrf_k: int = 60,
         dedupe_articles: bool = True,
+        use_titles: bool = True,
     ):
         self.vectordb = vectordb
         self.reranker = reranker  # anything with .predict(list[(query, text)]) -> scores, or None
@@ -48,6 +49,7 @@ class HybridRetriever:
         self.candidate_k = candidate_k
         self.rrf_k = rrf_k
         self.dedupe_articles = dedupe_articles
+        self.use_titles = use_titles
 
         # BM25 needs the whole corpus up front: reuse every chunk already stored in Chroma.
         stored = vectordb.get(include=["documents", "metadatas"])
@@ -55,7 +57,16 @@ class HybridRetriever:
             Document(page_content=text or "", metadata=meta or {})
             for text, meta in zip(stored["documents"], stored["metadatas"])
         ]
-        self.bm25 = BM25([doc.page_content for doc in self.corpus])
+        self.bm25 = BM25([self._match_text(doc) for doc in self.corpus])
+
+    def _match_text(self, doc: Document) -> str:
+        """Text that BM25 and the reranker score: the article title, then the chunk.
+
+        A chunk from the middle of an article often never names its topic; the title
+        does. The returned Document keeps its original page_content.
+        """
+        title = doc.metadata.get("title", "") if self.use_titles else ""
+        return f"{title}. {doc.page_content}" if title else doc.page_content
 
     def invoke(self, query: str) -> list[Document]:
         vector_hits = self.vectordb.similarity_search(query, k=self.candidate_k)
@@ -65,7 +76,7 @@ class HybridRetriever:
 
         if self.reranker is not None and candidates:
             try:
-                pairs = [(query, doc.page_content) for doc in candidates]
+                pairs = [(query, self._match_text(doc)) for doc in candidates]
                 scores = self.reranker.predict(pairs)
                 order = sorted(range(len(candidates)), key=lambda i: float(scores[i]), reverse=True)
                 candidates = [candidates[i] for i in order]

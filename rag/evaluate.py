@@ -49,16 +49,22 @@ def load_eval_set(path: str = EVAL_FILE) -> list[dict]:
 
 
 def build_systems(k: int, candidate_k: int = 20) -> dict:
-    """Share one Chroma instance and one BM25 index across all three systems."""
+    """Share one Chroma instance and one reranker; ablations switch off one feature each."""
     vectordb = load_vectordb()
+    reranker = load_reranker(RERANKER_MODEL)
     rrf_only = HybridRetriever(vectordb, reranker=None, k=k, candidate_k=candidate_k)
     reranked = copy.copy(rrf_only)  # same corpus and BM25 index, only the reranker differs
-    reranked.reranker = load_reranker(RERANKER_MODEL)
-    reranked_no_dedupe = copy.copy(reranked)  # ablation: same pipeline without article dedupe
+    reranked.reranker = reranker
+    reranked_no_dedupe = copy.copy(reranked)  # ablation: no article dedupe
     reranked_no_dedupe.dedupe_articles = False
+    # ablation: chunk text only, no title, for BM25 and the reranker (needs its own BM25 index)
+    reranked_no_titles = HybridRetriever(
+        vectordb, reranker=reranker, k=k, candidate_k=candidate_k, use_titles=False
+    )
     return {
         "vector": vectordb.as_retriever(search_kwargs={"k": k}),
         "hybrid_rrf": rrf_only,
+        "rerank_notitle": reranked_no_titles,
         "rerank_nodedup": reranked_no_dedupe,
         "hybrid_rerank": reranked,
     }
